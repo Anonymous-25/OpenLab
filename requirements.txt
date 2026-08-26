@@ -11,3 +11,4 @@ openmm
 pyscf
 deepchem
 vina
+ipython_genutils
