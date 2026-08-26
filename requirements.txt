@@ -10,4 +10,3 @@ Requests==2.34.2
 stmol==0.0.9
 streamlit==1.61.1
 streamlit_ketcher==0.0.1
-vina==1.2.7
