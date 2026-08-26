@@ -15,10 +15,72 @@ import os
 import io
 import time
 
+import io
+import os
+import json
+import pickle
+import tempfile
+import traceback
 
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from datetime import datetime
+import io
+import os
+import tempfile
+import joblib
 
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from rdkit import Chem
+from rdkit.Chem import (
+    Descriptors,
+    Crippen,
+    Lipinski,
+    rdMolDescriptors,
+    AllChem,
+)
+
+from sklearn.ensemble import (
+    RandomForestRegressor,
+    RandomForestClassifier,
+    ExtraTreesRegressor,
+    ExtraTreesClassifier,
+    GradientBoostingRegressor,
+    GradientBoostingClassifier,
+)
+
+from sklearn.linear_model import (
+    Ridge,
+    LogisticRegression,
+)
+
+from sklearn.model_selection import (
+    train_test_split,
+    cross_val_score,
+)
+
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
+    accuracy_score,
+    balanced_accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
+)
+
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 # ------------------------------------------
 # RDKIT
 # ------------------------------------------
@@ -66,6 +128,19 @@ try:
     DEEPCHEM_AVAILABLE = True
 except Exception:
     DEEPCHEM_AVAILABLE = False
+
+
+
+try:
+    from openff.toolkit import Molecule as OFFMolecule
+    from openff.toolkit import ForceField as OFFForceField
+    from openff.units import unit as off_unit
+
+    OPENFF_AVAILABLE = True
+except Exception:
+    OPENFF_AVAILABLE = False
+
+
 
 
 
@@ -161,15 +236,30 @@ for name, state in engines.items():
 
 
 
-
 if "mol" not in st.session_state:
     st.session_state.mol = None
 
 if "smiles" not in st.session_state:
     st.session_state.smiles = ""
 
-if "protein_file" not in st.session_state:
-    st.session_state.protein_file = None
+# ============================================================
+# CENTRAL STRUCTURE STATE
+# ============================================================
+
+if "protein_mol" not in st.session_state:
+    st.session_state.protein_mol = None
+
+if "protein_pdb_text" not in st.session_state:
+    st.session_state.protein_pdb_text = None
+
+if "protein_name" not in st.session_state:
+    st.session_state.protein_name = None
+
+if "protein_repair_report" not in st.session_state:
+    st.session_state.protein_repair_report = []
+
+if "protein_source" not in st.session_state:
+    st.session_state.protein_source = None
 
 if "docking_results" not in st.session_state:
     st.session_state.docking_results = None
@@ -258,8 +348,6 @@ MODULE = st.sidebar.radio(
         "Quantum Chemistry",
         "Molecular Interactions",
         "Molecular Dynamics",
-        "DeepChem AI",
-        "Batch Screening",
         "Export Center"
     ]
 )
@@ -7860,2071 +7948,1532 @@ if MODULE == "Molecular Interactions":
 
 
 
-# =====================================================
-# OPENMM 8.6 MOLECULAR DYNAMICS
-# =====================================================
 
 if MODULE == "Molecular Dynamics":
+    # ============================================================
+    # 🧪 REACTION & RETROSYNTHESIS LAB
+    # ============================================================
 
-    st.header("🧬 Molecular Dynamics — OpenMM 8.6")
+    st.header("🧪 Reaction & Retrosynthesis Lab")
 
     st.caption(
-        "Energy Minimization • NVT/NPT • RMSD • RMSF • "
-        "Radius of Gyration • Energy Analysis • Trajectory"
+        "Reaction design, SMARTS-based transformation, "
+        "bond-disconnection analysis and synthetic-fragment exploration "
+        "powered by RDKit."
     )
 
-    if not OPENMM_AVAILABLE:
+    # ============================================================
+    # MOLECULE DISCOVERY
+    # ============================================================
 
-        st.error(
-            "OpenMM is not available."
-        )
+    reaction_mol = None
 
-        st.code(
-            "python -m pip install openmm"
-        )
-
-        st.stop()
-
-    # =================================================
-    # SESSION STATE
-    # =================================================
-
-    md_defaults = {
-        "md_system": None,
-        "md_topology": None,
-        "md_positions": None,
-        "md_results": None,
-        "md_final_pdb": None,
-        "md_trajectory": None,
-    }
-
-    for key, value in md_defaults.items():
-
-        if key not in st.session_state:
-
-            st.session_state[key] = value
-
-    # =================================================
-    # INPUT
-    # =================================================
-
-    st.subheader("📁 Structure")
-
-    md_file = st.file_uploader(
-        "Upload PDB",
-        type=["pdb"],
-        key="openmm86_pdb",
+    # Try common molecule variable names used in BioChem Studio.
+    _possible_molecule_names = (
+        "quantum_mol",
+        "molecule",
+        "mol",
+        "rdkit_mol",
+        "builder_mol",
     )
 
-    if md_file is None:
+    for _name in _possible_molecule_names:
 
-        st.info(
-            "Upload a PDB structure to begin."
-        )
+        if _name in globals():
 
-        st.stop()
-
-    try:
-
-        pdb_text = (
-            md_file
-            .getvalue()
-            .decode(
-                "utf-8",
-                errors="replace",
-            )
-        )
-
-    except Exception as err:
-
-        show_exception(err)
-
-        st.stop()
-
-    # =================================================
-    # BASIC PDB INFORMATION
-    # =================================================
-
-    atom_lines = [
-        line
-        for line in pdb_text.splitlines()
-        if line.startswith(
-            ("ATOM", "HETATM")
-        )
-    ]
-
-    residue_ids = set()
-    chain_ids = set()
-
-    for line in atom_lines:
-
-        try:
-
-            chain = line[21].strip()
-
-            residue = (
-                line[17:26].strip()
-            )
-
-            residue_ids.add(
-                (
-                    chain,
-                    residue,
-                )
-            )
-
-            if chain:
-
-                chain_ids.add(
-                    chain
-                )
-
-        except Exception:
-            pass
-
-    c1, c2, c3 = st.columns(3)
-
-    c1.metric(
-        "Atoms",
-        len(atom_lines),
-    )
-
-    c2.metric(
-        "Residues",
-        len(residue_ids),
-    )
-
-    c3.metric(
-        "Chains",
-        len(chain_ids),
-    )
-
-    # =================================================
-    # FORCE FIELD
-    # =================================================
-
-    st.subheader("⚛️ Force Field")
-
-    forcefield_choice = st.selectbox(
-        "Force field",
-        [
-            "AMBER14",
-            "AMBER14/protein.ff14SB",
-            "AMBER14/protein.ff19SB",
-        ],
-    )
-
-    water_choice = st.selectbox(
-        "Water model",
-        [
-            "TIP3P",
-            "TIP4PEW",
-            "SPCE",
-        ],
-    )
-
-    forcefield_map = {
-
-        "AMBER14": [
-            "amber14-all.xml"
-        ],
-
-        "AMBER14/protein.ff14SB": [
-            "amber14-all.xml",
-            "amber14/protein.ff14SB.xml",
-        ],
-
-        "AMBER14/protein.ff19SB": [
-            "amber14-all.xml",
-            "amber14/protein.ff19SB.xml",
-        ],
-    }
-
-    water_map = {
-
-        "TIP3P":
-            "amber14/tip3p.xml",
-
-        "TIP4PEW":
-            "amber14/tip4pew.xml",
-
-        "SPCE":
-            "amber14/spce.xml",
-    }
-
-    # =================================================
-    # ENSEMBLE
-    # =================================================
-
-    st.subheader(
-        "🌡️ Simulation Ensemble"
-    )
-
-    ensemble = st.radio(
-        "Ensemble",
-        [
-            "NVT",
-            "NPT",
-        ],
-        horizontal=True,
-    )
-
-    temperature = st.number_input(
-        "Temperature (K)",
-        min_value=1.0,
-        max_value=1000.0,
-        value=300.0,
-        step=1.0,
-    )
-
-    pressure = st.number_input(
-        "Pressure (bar)",
-        min_value=0.01,
-        max_value=1000.0,
-        value=1.0,
-        step=0.1,
-    )
-
-    # =================================================
-    # SOLVATION
-    # =================================================
-
-    st.subheader(
-        "💧 Solvation"
-    )
-
-    use_solvation = st.checkbox(
-        "Add explicit solvent",
-        value=True,
-    )
-
-    padding = st.number_input(
-        "Solvent padding (nm)",
-        min_value=0.1,
-        max_value=5.0,
-        value=1.0,
-        step=0.1,
-    )
-
-    ionic_strength = st.number_input(
-        "Ionic strength (M)",
-        min_value=0.0,
-        max_value=2.0,
-        value=0.15,
-        step=0.01,
-    )
-
-    # =================================================
-    # INTEGRATOR
-    # =================================================
-
-    st.subheader(
-        "⚙️ Integrator"
-    )
-
-    integrator_type = st.selectbox(
-        "Integrator",
-        [
-            "Langevin Middle",
-            "Langevin",
-            "Verlet",
-        ],
-    )
-
-    timestep_fs = st.number_input(
-        "Timestep (fs)",
-        min_value=0.1,
-        max_value=4.0,
-        value=2.0,
-        step=0.1,
-    )
-
-    friction = st.number_input(
-        "Friction (1/ps)",
-        min_value=0.01,
-        max_value=100.0,
-        value=1.0,
-        step=0.1,
-    )
-
-    # =================================================
-    # CONSTRAINTS
-    # =================================================
-
-    constraints_choice = st.selectbox(
-        "Constraints",
-        [
-            "HBonds",
-            "AllBonds",
-            "None",
-        ],
-    )
-
-    constraint_map = {
-
-        "HBonds":
-            app.HBonds,
-
-        "AllBonds":
-            app.AllBonds,
-
-        "None":
-            None,
-    }
-
-    # =================================================
-    # NONBONDED
-    # =================================================
-
-    nonbonded_choice = st.selectbox(
-        "Nonbonded method",
-        [
-            "PME",
-            "CutoffPeriodic",
-            "NoCutoff",
-        ],
-    )
-
-    cutoff_nm = st.number_input(
-        "Nonbonded cutoff (nm)",
-        min_value=0.1,
-        max_value=3.0,
-        value=1.0,
-        step=0.05,
-    )
-
-    nonbonded_map = {
-
-        "PME":
-            app.PME,
-
-        "CutoffPeriodic":
-            app.CutoffPeriodic,
-
-        "NoCutoff":
-            app.NoCutoff,
-    }
-
-    # =================================================
-    # MD LENGTH
-    # =================================================
-
-    st.subheader(
-        "⏱️ Simulation Length"
-    )
-
-    minimization_steps = st.number_input(
-        "Minimization iterations",
-        min_value=1,
-        max_value=100000,
-        value=1000,
-        step=100,
-    )
-
-    equilibration_steps = st.number_input(
-        "Equilibration steps",
-        min_value=0,
-        max_value=10000000,
-        value=5000,
-        step=1000,
-    )
-
-    production_steps = st.number_input(
-        "Production steps",
-        min_value=1,
-        max_value=100000000,
-        value=10000,
-        step=1000,
-    )
-
-    report_interval = st.number_input(
-        "Analysis interval",
-        min_value=1,
-        max_value=1000000,
-        value=100,
-        step=100,
-    )
-
-    # =================================================
-    # PLATFORM
-    # =================================================
-
-    platform_choice = st.selectbox(
-        "Compute platform",
-        [
-            "CPU",
-            "Reference",
-        ],
-    )
-
-    # =================================================
-    # PREPARE SYSTEM
-    # =================================================
-
-    if st.button(
-        "⚙️ Prepare OpenMM System",
-        type="primary",
-        width="stretch",
-    ):
-
-        progress = st.progress(0)
-        status = st.empty()
-
-        try:
-
-            # =================================================
-            # READ PDB
-            # =================================================
-
-            # =================================================
-            # PDB REPAIR
-            # =================================================
-
-            status.info(
-                "Validating uploaded PDB..."
-            )
-
-            progress.progress(5)
-
-            cleaned_pdb_text, repair_report = (
-                repair_pdb_text(pdb_text)
-            )
-
-            # -------------------------------------------------
-            # Repair report
-            # -------------------------------------------------
-
-            if repair_report:
-
-                st.warning(
-                    f"BioChem Studio detected and repaired "
-                    f"{len(repair_report)} PDB record(s)."
-                )
-
-                with st.expander(
-                    "🛠️ PDB Repair Report",
-                    expanded=True,
-                ):
-
-                    for item in repair_report:
-
-                        st.write(
-                            f"• {item}"
-                        )
-
-            else:
-
-                st.success(
-                    "✓ No common PDB formatting problems detected."
-                )
-
-            # -------------------------------------------------
-            # Cleaned PDB preview
-            # -------------------------------------------------
-
-            with st.expander(
-                "📄 Cleaned PDB",
-                expanded=False,
-            ):
-
-                st.code(
-                    cleaned_pdb_text,
-                    language="text",
-                )
-
-            # =================================================
-            # OPENMM PDB PARSER
-            # =================================================
-
-            status.info(
-                "Loading cleaned PDB into OpenMM..."
-            )
-
-            pdb = app.PDBFile(
-                io.StringIO(
-                    cleaned_pdb_text
-                )
-            )
-
-            progress.progress(10)
-
-            # =================================================
-            # FORCE FIELD
-            # =================================================
-
-            status.info("Loading force field...")
-
-            ff_files = (
-                forcefield_map[forcefield_choice]
-                + [
-                    water_map[water_choice]
-                ]
-            )
-
-            forcefield = app.ForceField(
-                *ff_files
-            )
-
-            progress.progress(20)
-
-            # =================================================
-            # MODELLER
-            # =================================================
-
-            status.info(
-                "Creating molecular model..."
-            )
-
-            modeller = app.Modeller(
-                pdb.topology,
-                pdb.positions,
-            )
-
-            # =================================================
-            # PDB TOPOLOGY ANALYSIS
-            # =================================================
-
-            residue_data = []
-
-            for residue in modeller.topology.residues():
-
-                atoms = list(residue.atoms())
-
-                hydrogen_count = sum(
-                    1
-                    for atom in atoms
-                    if atom.element is not None
-                    and atom.element.symbol == "H"
-                )
-
-                heavy_atom_count = sum(
-                    1
-                    for atom in atoms
-                    if atom.element is not None
-                    and atom.element.symbol != "H"
-                )
-
-                residue_data.append(
-                    {
-                        "Chain": residue.chain.id,
-                        "Residue": residue.name,
-                        "Index": residue.index,
-                        "Atoms": len(atoms),
-                        "Heavy Atoms": heavy_atom_count,
-                        "Hydrogens": hydrogen_count,
-                    }
-                )
-
-            residue_df = pd.DataFrame(
-                residue_data
-            )
-
-            progress.progress(25)
-
-            # =================================================
-            # DISPLAY TOPOLOGY
-            # =================================================
-
-            with st.expander(
-                "🔍 PDB Topology",
-                expanded=False,
-            ):
-
-                st.dataframe(
-                    residue_df,
-                    width="stretch",
-                    hide_index=True,
-                )
-
-            # =================================================
-            # ADD HYDROGENS
-            # =================================================
-
-            status.info(
-                "Adding hydrogens..."
-            )
-
-            # =================================================
-            # FORCE-FIELD RESIDUE VALIDATION
-            # =================================================
-
-            status.info(
-                "Validating residue templates..."
-            )
-
-            # -------------------------------------------------
-            # Build detailed residue diagnostics
-            # -------------------------------------------------
-
-            residue_diagnostics = []
-
-            residues = list(
-                modeller.topology.residues()
-            )
-
-            for position, residue in enumerate(residues):
-
-                atoms = list(residue.atoms())
-
-                atom_names = [
-                    atom.name.strip()
-                    for atom in atoms
-                ]
-
-                residue_diagnostics.append(
-                    {
-                        "Position": position,
-                        "Chain": residue.chain.id or "-",
-                        "Residue": residue.name,
-                        "Index": residue.index,
-                        "Atom Count": len(atoms),
-                        "Atoms": ", ".join(atom_names),
-                    }
-                )
-
-            diagnostic_df = pd.DataFrame(
-                residue_diagnostics
-            )
-
-            # -------------------------------------------------
-            # Show topology
-            # -------------------------------------------------
-
-            with st.expander(
-                "🧬 Complete Residue Topology",
-                expanded=False,
-            ):
-
-                st.dataframe(
-                    diagnostic_df,
-                    width="stretch",
-                    hide_index=True,
-                )
-
-            # =================================================
-            # TERMINAL RESIDUE ANALYSIS
-            # =================================================
-
-            for residue_position, residue in enumerate(residues):
-
-                atom_names = {
-                    atom.name.strip()
-                    for atom in residue.atoms()
-                }
-
-                is_first = (
-                    residue_position == 0
-                )
-
-                is_last = (
-                    residue_position == len(residues) - 1
-                )
-
-                has_oxt = (
-                    "OXT" in atom_names
-                )
-
-                # ---------------------------------------------
-                # Detect suspicious terminal residue
-                # ---------------------------------------------
-
-                if has_oxt:
-
-                    with st.expander(
-                        f"🔎 Terminal residue analysis: "
-                        f"{residue.name} {residue.index}",
-                        expanded=False,
-                    ):
-
-                        st.write(
-                            f"**Chain:** "
-                            f"{residue.chain.id or '-'}"
-                        )
-
-                        st.write(
-                            f"**Residue:** {residue.name}"
-                        )
-
-                        st.write(
-                            f"**Position:** "
-                            f"{residue_position + 1} / "
-                            f"{len(residues)}"
-                        )
-
-                        st.write(
-                            "**OXT detected:** Yes"
-                        )
-
-                        st.write(
-                            "**Atoms:**"
-                        )
-
-                        st.code(
-                            "\n".join(
-                                sorted(atom_names)
-                            )
-                        )
-
-            # =================================================
-            # OPENMM HYDROGEN PREPARATION
-            # =================================================
-
-            status.info(
-                "Adding hydrogens using OpenMM force-field templates..."
-            )
+            _candidate = globals()[_name]
 
             try:
-                protein_pH = st.number_input(
-                    "Protein pH",
-                    min_value=0.0,
-                    max_value=14.0,
-                    value=7.0,
-                    step=0.1,
-                )
-                modeller.addHydrogens(
-                    forcefield,
-                    pH=protein_pH,
-                )
-                st.subheader("🧬 OpenMM Residue Diagnostics")
 
-                for residue in modeller.topology.residues():
-
-                    atoms = list(residue.atoms())
-
-                    atom_names = [
-                        atom.name.strip()
-                        for atom in atoms
-                    ]
-
-                    st.write(
-                        f"Residue {residue.index}: "
-                        f"{residue.name} "
-                        f"(Chain {residue.chain.id or '-'})"
-                    )
-
-                    st.code(
-                        ", ".join(atom_names)
-                    )
-            except Exception as hydrogen_error:
-
-                st.error(
-                    "❌ OpenMM could not match one or more "
-                    "residues to the selected force field."
-                )
-
-                # -------------------------------------------------
-                # Raw diagnostic
-                # -------------------------------------------------
-
-                with st.expander(
-                    "⚠️ OpenMM Template Error",
-                    expanded=True,
+                if (
+                    _candidate is not None
+                    and isinstance(_candidate, Chem.Mol)
                 ):
+                    reaction_mol = _candidate
+                    break
 
-                    st.code(
-                        str(hydrogen_error)
-                    )
+            except Exception:
+                pass
 
-                # -------------------------------------------------
-                # Extract residue index
-                # -------------------------------------------------
 
-                import re
+    # Session-state fallback
+    if reaction_mol is None:
 
-                match = re.search(
-                    r"residue\s+(\d+)",
-                    str(hydrogen_error),
-                    re.IGNORECASE,
-                )
+        for _key in _possible_molecule_names:
 
-                problematic_index = None
+            if _key in st.session_state:
 
-                if match:
+                _candidate = st.session_state[_key]
 
-                    problematic_index = int(
-                        match.group(1)
-                    )
+                try:
 
-                # -------------------------------------------------
-                # Find residue
-                # -------------------------------------------------
-
-                problematic_residue = None
-
-                if problematic_index is not None:
-
-                    for residue in residues:
-
-                        if (
-                            residue.index
-                            == problematic_index
-                        ):
-
-                            problematic_residue = residue
-                            break
-
-                # -------------------------------------------------
-                # Detailed residue information
-                # -------------------------------------------------
-
-                if problematic_residue:
-
-                    st.subheader(
-                        "🚨 Problematic Residue"
-                    )
-
-                    atoms = list(
-                        problematic_residue.atoms()
-                    )
-
-                    atom_rows = []
-
-                    for atom in atoms:
-
-                        atom_rows.append(
-                            {
-                                "Atom": atom.name,
-                                "Element": (
-                                    atom.element.symbol
-                                    if atom.element
-                                    else "?"
-                                ),
-                            }
-                        )
-
-                    c1, c2, c3 = st.columns(3)
-
-                    c1.metric(
-                        "Residue",
-                        problematic_residue.name,
-                    )
-
-                    c2.metric(
-                        "Index",
-                        problematic_residue.index,
-                    )
-
-                    c3.metric(
-                        "Chain",
-                        problematic_residue.chain.id or "-",
-                    )
-
-                    st.dataframe(
-                        pd.DataFrame(atom_rows),
-                        width="stretch",
-                        hide_index=True,
-                    )
-                    with st.expander(
-                        "🧪 Raw Atom List",
-                        expanded=True,
+                    if (
+                        _candidate is not None
+                        and isinstance(_candidate, Chem.Mol)
                     ):
-                        st.code(
-                            "\n".join(
-                                [
-                                    f"{atom.name:6s} "
-                                    f"{atom.element.symbol if atom.element else '?'}"
-                                    for atom in atoms
-                                ]
-                            )
-                        )
-                    atom_names = {
-                        atom.name.strip()
-                        for atom in atoms
-                    }
+                        reaction_mol = _candidate
+                        break
 
-                    # ---------------------------------------------
-                    # Terminal analysis
-                    # ---------------------------------------------
-
-                    if "OXT" in atom_names:
-
-                        st.warning(
-                            "OXT is present. This residue is "
-                            "being treated as a C-terminal residue."
-                        )
-
-                    if problematic_index == 0:
-
-                        st.info(
-                            "This is the first residue and may "
-                            "require an N-terminal force-field template."
-                        )
-
-                    if problematic_index == len(residues) - 1:
-
-                        st.info(
-                            "This is the final residue and may "
-                            "require a C-terminal force-field template."
-                        )
-
-                # -------------------------------------------------
-                # Stop safely
-                # -------------------------------------------------
-
-                progress.empty()
-
-                st.error(
-                    """
-            ### Molecular dynamics preparation stopped
-
-            The uploaded PDB contains a residue topology that
-            does not match the selected OpenMM force field.
-
-            No atoms were invented automatically because doing
-            so could produce an incorrect molecular structure.
-            """
-                )
-
-                st.info(
-                    """
-            The next BioChem Studio repair stage will handle
-            terminal residues, missing atoms, alternate locations,
-            and force-field template compatibility.
-            """
-                )
-
-                st.stop()
+                except Exception:
+                    pass
 
 
-            progress.progress(35)
+    # ============================================================
+    # MOLECULE CHECK
+    # ============================================================
 
-            # =================================================
-            # SOLVATION
-            # =================================================
+    if reaction_mol is None:
 
-            if use_solvation:
+        st.info(
+            "🧬 Build or import a molecule in Molecular Builder "
+            "before using the Reaction & Retrosynthesis Lab."
+        )
 
-                status.info(
-                    "Adding explicit solvent..."
-                )
+    else:
 
-                solvent_model = (
-                    water_choice.lower()
-                )
+        try:
 
-                modeller.addSolvent(
-                    forcefield,
-                    model=solvent_model,
-                    padding=(
-                        padding
-                        * unit.nanometer
-                    ),
-                    ionicStrength=(
-                        ionic_strength
-                        * unit.molar
-                    ),
-                )
-
-            progress.progress(50)
-
-            # =================================================
-            # CREATE OPENMM SYSTEM
-            # =================================================
-
-            status.info(
-                "Creating OpenMM system..."
-            )
-
-            system = forcefield.createSystem(
-                modeller.topology,
-
-                nonbondedMethod=(
-                    nonbonded_map[
-                        nonbonded_choice
-                    ]
-                ),
-
-                nonbondedCutoff=(
-                    cutoff_nm
-                    * unit.nanometer
-                ),
-
-                constraints=(
-                    constraint_map[
-                        constraints_choice
-                    ]
-                ),
-            )
-
-            # =================================================
-            # NPT BAROSTAT
-            # =================================================
-
-            if ensemble == "NPT":
-
-                if nonbonded_choice == "NoCutoff":
-
-                    raise ValueError(
-                        "NPT requires a periodic system. "
-                        "Use PME or CutoffPeriodic."
-                    )
-
-                system.addForce(
-                    openmm.MonteCarloBarostat(
-                        pressure
-                        * unit.bar,
-
-                        temperature
-                        * unit.kelvin,
-
-                        25,
-                    )
-                )
-
-            progress.progress(70)
-
-            # =================================================
-            # SAVE SYSTEM
-            # =================================================
-
-            st.session_state.md_system = system
-
-            st.session_state.md_topology = (
-                modeller.topology
-            )
-
-            st.session_state.md_positions = (
-                modeller.positions
-            )
-
-            # =================================================
-            # SUCCESS
-            # =================================================
-
-            progress.progress(100)
-
-            status.success(
-                "✅ OpenMM system prepared successfully."
-            )
+            Chem.SanitizeMol(reaction_mol)
 
         except Exception as err:
 
-            progress.empty()
-
-            status.error(
-                "❌ OpenMM system preparation failed."
+            st.error(
+                "The current Molecular Builder molecule "
+                "could not be sanitized by RDKit."
             )
 
-            show_exception(
-                err
+            with st.expander(
+                "Technical details"
+            ):
+
+                st.code(str(err))
+
+        else:
+
+            # ====================================================
+            # MOLECULE SUMMARY
+            # ====================================================
+
+            st.subheader(
+                "🧬 Current Builder Molecule"
             )
 
-    # =================================================
-    # RUN SIMULATION
-    # =================================================
+            current_smiles = Chem.MolToSmiles(
+                reaction_mol,
+                canonical=True,
+            )
 
-    if st.session_state.md_system is not None:
+            current_formula = (
+                rdMolDescriptors.CalcMolFormula(
+                    reaction_mol
+                )
+            )
 
-        st.divider()
+            current_mw = Descriptors.MolWt(
+                reaction_mol
+            )
 
-        st.subheader(
-            "🚀 Run Simulation"
-        )
+            c1, c2, c3 = st.columns(3)
 
-        if st.button(
-            "▶️ Start Molecular Dynamics",
-            type="primary",
-            use_container_width=True,
-        ):
+            c1.metric(
+                "Atoms",
+                reaction_mol.GetNumAtoms(),
+            )
 
-            progress = st.progress(0)
-            status = st.empty()
+            c2.metric(
+                "Bonds",
+                reaction_mol.GetNumBonds(),
+            )
 
-            try:
+            c3.metric(
+                "Molecular Weight",
+                f"{current_mw:.2f} Da",
+            )
 
-                system = (
-                    st.session_state.md_system
+            st.code(
+                current_smiles,
+                language="text",
+            )
+
+            st.caption(
+                f"Formula: {current_formula}"
+            )
+
+            # ====================================================
+            # TABS
+            # ====================================================
+
+            (
+                reaction_tab,
+                retrosynthesis_tab,
+                fragments_tab,
+                analysis_tab,
+                export_tab,
+            ) = st.tabs(
+                [
+                    "⚗️ Reaction Builder",
+                    "✂️ Retrosynthesis",
+                    "🧩 Fragments",
+                    "🔬 Reaction Analysis",
+                    "📥 Export",
+                ]
+            )
+
+            # ====================================================
+            # REACTION BUILDER
+            # ====================================================
+
+            with reaction_tab:
+
+                st.subheader(
+                    "⚗️ SMARTS Reaction Builder"
                 )
 
-                topology = (
-                    st.session_state.md_topology
+                st.write(
+                    "Apply an RDKit reaction SMARTS transformation "
+                    "to the current Builder molecule."
                 )
 
-                positions = (
-                    st.session_state.md_positions
+                # ------------------------------------------------
+                # EXAMPLES
+                # ------------------------------------------------
+
+                reaction_examples = {
+
+                    "Custom":
+
+                        "",
+
+                    "Ester hydrolysis example":
+
+                        "[C:1](=[O:2])-[O:3]>>"
+                        "[C:1](=[O:2])-[OH]",
+
+                    "Amide hydrolysis example":
+
+                        "[C:1](=[O:2])-[N:3]>>"
+                        "[C:1](=[O:2])-[OH]",
+
+                    "Alcohol oxidation example":
+
+                        "[C:1]-[OH:2]>>"
+                        "[C:1]=[O:2]",
+
+                }
+
+                selected_example = st.selectbox(
+                    "Reaction template",
+                    list(
+                        reaction_examples.keys()
+                    ),
                 )
 
-                # -------------------------------------
-                # Integrator
-                # -------------------------------------
+                default_smarts = reaction_examples[
+                    selected_example
+                ]
 
-                T = (
-                    temperature
-                    * unit.kelvin
+                reaction_smarts = st.text_area(
+                    "Reaction SMARTS",
+                    value=default_smarts,
+                    height=120,
+                    help=(
+                        "Format: reactants>>products "
+                        "or reactants.reagent>>products."
+                    ),
                 )
 
-                friction_quantity = (
-                    friction
-                    / unit.picosecond
+                # ------------------------------------------------
+                # OPTIONAL REACTANT SMILES
+                # ------------------------------------------------
+
+                use_builder = st.checkbox(
+                    "Use Molecular Builder molecule as reactant",
+                    value=True,
                 )
 
-                dt = (
-                    timestep_fs
-                    * unit.femtoseconds
-                )
+                if use_builder:
 
-                if (
-                    integrator_type
-                    == "Langevin Middle"
-                ):
+                    reactant_smiles = current_smiles
 
-                    integrator = (
-                        openmm.LangevinMiddleIntegrator(
-                            T,
-                            friction_quantity,
-                            dt,
-                        )
-                    )
-
-                elif (
-                    integrator_type
-                    == "Langevin"
-                ):
-
-                    integrator = (
-                        openmm.LangevinIntegrator(
-                            T,
-                            friction_quantity,
-                            dt,
-                        )
+                    st.info(
+                        "Builder molecule selected automatically."
                     )
 
                 else:
 
-                    integrator = (
-                        openmm.VerletIntegrator(
-                            dt
-                        )
+                    reactant_smiles = st.text_area(
+                        "Reactant SMILES",
+                        value=current_smiles,
+                        height=100,
                     )
 
-                # -------------------------------------
-                # Platform
-                # -------------------------------------
+                # ------------------------------------------------
+                # RUN REACTION
+                # ------------------------------------------------
 
-                platform = (
-                    openmm.Platform
-                    .getPlatformByName(
-                        platform_choice
-                    )
-                )
-
-                # -------------------------------------
-                # Simulation
-                # -------------------------------------
-
-                simulation = app.Simulation(
-                    topology,
-                    system,
-                    integrator,
-                    platform,
-                )
-
-                simulation.context.setPositions(
-                    positions
-                )
-
-                progress.progress(5)
-
-                # =====================================
-                # INITIAL ENERGY
-                # =====================================
-
-                state = (
-                    simulation.context.getState(
-                        getEnergy=True,
-                        getPositions=True,
-                    )
-                )
-
-                initial_energy = (
-                    state
-                    .getPotentialEnergy()
-                    .value_in_unit(
-                        unit.kilojoule_per_mole
-                    )
-                )
-
-                # =====================================
-                # MINIMIZATION
-                # =====================================
-
-                status.info(
-                    "Minimizing energy..."
-                )
-
-                simulation.minimizeEnergy(
-                    maxIterations=int(
-                        minimization_steps
-                    )
-                )
-
-                progress.progress(20)
-
-                minimized_state = (
-                    simulation.context.getState(
-                        getEnergy=True,
-                        getPositions=True,
-                    )
-                )
-
-                minimized_energy = (
-                    minimized_state
-                    .getPotentialEnergy()
-                    .value_in_unit(
-                        unit.kilojoule_per_mole
-                    )
-                )
-
-                # =====================================
-                # VELOCITIES
-                # =====================================
-
-                simulation.context.setVelocitiesToTemperature(
-                    T
-                )
-
-                # =====================================
-                # EQUILIBRATION
-                # =====================================
-
-                if equilibration_steps > 0:
-
-                    status.info(
-                        "Equilibrating..."
-                    )
-
-                    simulation.step(
-                        int(
-                            equilibration_steps
-                        )
-                    )
-
-                progress.progress(35)
-
-                # =====================================
-                # ANALYSIS ARRAYS
-                # =====================================
-
-                energy_records = []
-
-                trajectory = []
-
-                reference_positions = None
-
-                # =====================================
-                # PRODUCTION
-                # =====================================
-
-                status.info(
-                    "Running production MD..."
-                )
-
-                completed = 0
-
-                for start in range(
-                    0,
-                    int(
-                        production_steps
-                    ),
-                    int(
-                        report_interval
-                    ),
+                if st.button(
+                    "⚗️ Run Reaction",
+                    type="primary",
+                    width="stretch",
                 ):
 
-                    block = min(
-                        int(
-                            report_interval
-                        ),
-                        int(
-                            production_steps
+                    if not reaction_smarts.strip():
+
+                        st.warning(
+                            "Enter a reaction SMARTS first."
                         )
-                        - start,
+
+                    else:
+
+                        try:
+
+                            rxn = rdChemReactions.ReactionFromSmarts(
+                                reaction_smarts
+                            )
+
+                            if rxn is None:
+
+                                raise ValueError(
+                                    "RDKit could not parse "
+                                    "the reaction SMARTS."
+                                )
+
+                            reactant = Chem.MolFromSmiles(
+                                reactant_smiles
+                            )
+
+                            if reactant is None:
+
+                                raise ValueError(
+                                    "Invalid reactant SMILES."
+                                )
+
+                            Chem.SanitizeMol(
+                                reactant
+                            )
+
+                            # ------------------------------------
+                            # REACTION EXECUTION
+                            # ------------------------------------
+
+                            products = rxn.RunReactants(
+                                (reactant,)
+                            )
+
+                            unique_products = {}
+
+                            for product_tuple in products:
+
+                                for product in product_tuple:
+
+                                    try:
+
+                                        Chem.SanitizeMol(
+                                            product
+                                        )
+
+                                        product_smiles = (
+                                            Chem.MolToSmiles(
+                                                product,
+                                                canonical=True,
+                                            )
+                                        )
+
+                                        unique_products[
+                                            product_smiles
+                                        ] = product
+
+                                    except Exception:
+                                        continue
+
+                            if not unique_products:
+
+                                st.warning(
+                                    "The reaction SMARTS did not "
+                                    "produce a valid product."
+                                )
+
+                            else:
+
+                                product_list = list(
+                                    unique_products.values()
+                                )
+
+                                st.session_state[
+                                    "reaction_products"
+                                ] = product_list
+
+                                st.session_state[
+                                    "reaction_smarts"
+                                ] = reaction_smarts
+
+                                st.session_state[
+                                    "reaction_reactant"
+                                ] = reactant
+
+                                st.success(
+                                    f"✅ Generated "
+                                    f"{len(product_list)} "
+                                    f"unique product(s)."
+                                )
+
+                        except Exception as err:
+
+                            st.error(
+                                "Reaction execution failed."
+                            )
+
+                            with st.expander(
+                                "Technical details"
+                            ):
+
+                                st.code(
+                                    str(err)
+                                )
+
+                # ------------------------------------------------
+                # PRODUCT RESULTS
+                # ------------------------------------------------
+
+                if (
+                    "reaction_products"
+                    in st.session_state
+                ):
+
+                    products = st.session_state[
+                        "reaction_products"
+                    ]
+
+                    st.divider()
+
+                    st.subheader(
+                        "🧪 Generated Products"
                     )
 
-                    simulation.step(
-                        block
-                    )
-
-                    state = (
-                        simulation.context.getState(
-                            getEnergy=True,
-                            getPositions=True,
-                        )
-                    )
-
-                    potential = (
-                        state
-                        .getPotentialEnergy()
-                        .value_in_unit(
-                            unit.kilojoule_per_mole
-                        )
-                    )
-
-                    kinetic = (
-                        state
-                        .getKineticEnergy()
-                        .value_in_unit(
-                            unit.kilojoule_per_mole
-                        )
-                    )
-
-                    total = (
-                        potential
-                        + kinetic
-                    )
-
-                    # ---------------------------------
-                    # Positions
-                    # ---------------------------------
-
-                    positions_nm = (
-                        state
-                        .getPositions(
-                            asNumpy=True
-                        )
-                        .value_in_unit(
-                            unit.nanometer
-                        )
-                    )
-
-                    positions_nm = np.asarray(
-                        positions_nm,
-                        dtype=float,
-                    )
-
-                    trajectory.append(
-                        positions_nm.copy()
-                    )
-
-                    # ---------------------------------
-                    # RMSD
-                    # ---------------------------------
-
-                    if (
-                        reference_positions
-                        is None
+                    for i, product in enumerate(
+                        products,
+                        start=1,
                     ):
 
-                        reference_positions = (
-                            positions_nm.copy()
-                        )
-
-                    displacement = (
-                        positions_nm
-                        - reference_positions
-                    )
-
-                    rmsd = np.sqrt(
-                        np.mean(
-                            np.sum(
-                                displacement
-                                ** 2,
-                                axis=1,
+                        product_smiles = (
+                            Chem.MolToSmiles(
+                                product,
+                                canonical=True,
                             )
                         )
-                    )
 
-                    rmsd_angstrom = (
-                        rmsd * 10.0
-                    )
+                        product_formula = (
+                            rdMolDescriptors.CalcMolFormula(
+                                product
+                            )
+                        )
 
-                    # ---------------------------------
-                    # Radius of gyration
-                    # ---------------------------------
+                        product_mw = (
+                            Descriptors.MolWt(
+                                product
+                            )
+                        )
 
-                    center = np.mean(
-                        positions_nm,
-                        axis=0,
-                    )
+                        with st.expander(
+                            f"Product {i}",
+                            expanded=True,
+                        ):
 
-                    rg = np.sqrt(
-                        np.mean(
-                            np.sum(
-                                (
-                                    positions_nm
-                                    - center
+                            c1, c2, c3 = st.columns(3)
+
+                            c1.metric(
+                                "Atoms",
+                                product.GetNumAtoms(),
+                            )
+
+                            c2.metric(
+                                "MW",
+                                f"{product_mw:.2f} Da",
+                            )
+
+                            c3.metric(
+                                "Δ MW",
+                                f"{product_mw - current_mw:+.2f} Da",
+                            )
+
+                            st.write(
+                                f"**Formula:** {product_formula}"
+                            )
+
+                            st.code(
+                                product_smiles,
+                                language="text",
+                            )
+
+                            # ------------------------------------
+                            # 2D STRUCTURE
+                            # ------------------------------------
+
+                            try:
+
+                                image = Draw.MolToImage(
+                                    product,
+                                    size=(500, 400),
                                 )
-                                ** 2,
-                                axis=1,
-                            )
+
+                                st.image(
+                                    image,
+                                    caption=f"Product {i}",
+                                )
+
+                            except Exception:
+                                pass
+
+            # ====================================================
+            # RETROSYNTHESIS
+            # ====================================================
+
+            with retrosynthesis_tab:
+
+                st.subheader(
+                    "✂️ Retrosynthetic Disconnection Explorer"
+                )
+
+                st.write(
+                    "Identify selected single bonds and generate "
+                    "fragment candidates by disconnecting them. "
+                    "This is a rule-based structural explorer, "
+                    "not an AI retrosynthesis predictor."
+                )
+
+                # ------------------------------------------------
+                # BOND TYPES
+                # ------------------------------------------------
+
+                allowed_bond_types = st.multiselect(
+                    "Bond types to investigate",
+                    [
+                        "C-C",
+                        "C-N",
+                        "C-O",
+                        "C-S",
+                        "C-F",
+                        "C-Cl",
+                        "C-Br",
+                        "C-I",
+                    ],
+                    default=[
+                        "C-C",
+                        "C-N",
+                        "C-O",
+                    ],
+                )
+
+                include_aromatic = st.checkbox(
+                    "Include aromatic bonds",
+                    value=False,
+                )
+
+                max_disconnections = st.number_input(
+                    "Maximum candidate disconnections",
+                    min_value=1,
+                    max_value=100,
+                    value=25,
+                    step=1,
+                )
+
+                # ------------------------------------------------
+                # HELPER
+                # ------------------------------------------------
+
+                def _element_pair(
+                    atom_a,
+                    atom_b,
+                ):
+
+                    e1 = atom_a.GetSymbol()
+                    e2 = atom_b.GetSymbol()
+
+                    return "-".join(
+                        sorted(
+                            [e1, e2]
                         )
                     )
 
-                    rg_angstrom = (
-                        rg * 10.0
+                # ------------------------------------------------
+                # FIND CANDIDATE BONDS
+                # ------------------------------------------------
+
+                candidate_bonds = []
+
+                for bond in reaction_mol.GetBonds():
+
+                    atom_a = bond.GetBeginAtom()
+                    atom_b = bond.GetEndAtom()
+
+                    pair = _element_pair(
+                        atom_a,
+                        atom_b,
                     )
 
-                    # ---------------------------------
-                    # Temperature
-                    # ---------------------------------
+                    if pair not in allowed_bond_types:
+                        continue
 
-                    try:
+                    if (
+                        bond.GetIsAromatic()
+                        and not include_aromatic
+                    ):
+                        continue
 
-                        dof = (
-                            system
-                            .getNumParticles()
-                            * 3
-                        )
-
-                        temperature_state = (
-                            2.0
-                            * state
-                            .getKineticEnergy()
-                            / (
-                                dof
-                                * unit.BOLTZMANN_CONSTANT_kB
-                                * unit.AVOGADRO_CONSTANT_NA
-                            )
-                        )
-
-                        temp_value = (
-                            temperature_state
-                            .value_in_unit(
-                                unit.kelvin
-                            )
-                        )
-
-                    except Exception:
-
-                        temp_value = np.nan
-
-                    # ---------------------------------
-                    # Record
-                    # ---------------------------------
-
-                    actual_step = (
-                        start + block
-                    )
-
-                    energy_records.append(
+                    candidate_bonds.append(
                         {
-                            "Step":
-                                actual_step,
+                            "Bond Index":
+                                bond.GetIdx(),
 
-                            "Time (ps)":
-                                (
-                                    actual_step
-                                    * timestep_fs
-                                    / 1000.0
+                            "Atom 1":
+                                atom_a.GetIdx(),
+
+                            "Atom 2":
+                                atom_b.GetIdx(),
+
+                            "Element Pair":
+                                pair,
+
+                            "Bond Type":
+                                str(
+                                    bond.GetBondType()
                                 ),
 
-                            "Potential Energy (kJ/mol)":
-                                potential,
-
-                            "Kinetic Energy (kJ/mol)":
-                                kinetic,
-
-                            "Total Energy (kJ/mol)":
-                                total,
-
-                            "Temperature (K)":
-                                temp_value,
-
-                            "RMSD (Å)":
-                                rmsd_angstrom,
-
-                            "Radius of Gyration (Å)":
-                                rg_angstrom,
+                            "Aromatic":
+                                bond.GetIsAromatic(),
                         }
                     )
 
-                    completed += block
+                if not candidate_bonds:
 
-                    progress.progress(
-                        min(
-                            99,
-                            35
-                            + int(
-                                64
-                                * completed
-                                / production_steps
-                            ),
-                        )
+                    st.info(
+                        "No bonds matching the selected "
+                        "disconnection criteria were found."
                     )
 
-                # =====================================
-                # FINAL STATE
-                # =====================================
+                else:
 
-                final_state = (
-                    simulation.context.getState(
-                        getEnergy=True,
-                        getPositions=True,
-                    )
-                )
-
-                final_energy = (
-                    final_state
-                    .getPotentialEnergy()
-                    .value_in_unit(
-                        unit.kilojoule_per_mole
-                    )
-                )
-
-                final_positions = (
-                    final_state.getPositions()
-                )
-
-                # =====================================
-                # FINAL PDB
-                # =====================================
-
-                pdb_buffer = io.StringIO()
-
-                app.PDBFile.writeFile(
-                    topology,
-                    final_positions,
-                    pdb_buffer,
-                )
-
-                final_pdb = (
-                    pdb_buffer.getvalue()
-                )
-
-                energy_df = pd.DataFrame(
-                    energy_records
-                )
-
-                # =====================================
-                # RMSF
-                # =====================================
-
-                rmsf_values = []
-
-                if trajectory:
-
-                    trajectory_array = (
-                        np.asarray(
-                            trajectory
-                        )
+                    candidate_bonds = (
+                        candidate_bonds[
+                            :int(max_disconnections)
+                        ]
                     )
 
-                    reference = (
-                        trajectory_array[0]
+                    candidate_df = pd.DataFrame(
+                        candidate_bonds
                     )
 
-                    fluctuations = (
-                        trajectory_array
-                        - reference
+                    st.dataframe(
+                        candidate_df,
+                        width="stretch",
+                        hide_index=True,
                     )
 
-                    rmsf = np.sqrt(
-                        np.mean(
-                            np.sum(
-                                fluctuations
-                                ** 2,
-                                axis=2,
-                            ),
-                            axis=0,
-                        )
+                    selected_bond_index = st.selectbox(
+                        "Select bond to disconnect",
+                        [
+                            item["Bond Index"]
+                            for item in candidate_bonds
+                        ],
                     )
 
-                    rmsf_values = (
-                        rmsf * 10.0
-                    )
+                    if st.button(
+                        "✂️ Generate Disconnection",
+                        width="stretch",
+                    ):
 
-                # =====================================
-                # RESULTS
-                # =====================================
+                        try:
 
-                st.session_state.md_results = {
+                            editable = Chem.RWMol(
+                                reaction_mol
+                            )
 
-                    "summary": {
-
-                        "ensemble":
-                            ensemble,
-
-                        "temperature_K":
-                            float(
-                                temperature
-                            ),
-
-                        "pressure_bar":
-                            (
-                                float(
-                                    pressure
+                            bond = editable.GetBondWithIdx(
+                                int(
+                                    selected_bond_index
                                 )
-                                if ensemble
-                                == "NPT"
-                                else None
-                            ),
+                            )
 
-                        "timestep_fs":
-                            float(
-                                timestep_fs
-                            ),
+                            atom1 = bond.GetBeginAtomIdx()
+                            atom2 = bond.GetEndAtomIdx()
 
-                        "minimization_steps":
-                            int(
-                                minimization_steps
-                            ),
+                            editable.RemoveBond(
+                                atom1,
+                                atom2,
+                            )
 
-                        "equilibration_steps":
-                            int(
-                                equilibration_steps
-                            ),
+                            disconnected = (
+                                editable.GetMol()
+                            )
 
-                        "production_steps":
-                            int(
-                                production_steps
-                            ),
+                            Chem.SanitizeMol(
+                                disconnected
+                            )
 
-                        "initial_energy":
-                            initial_energy,
+                            fragments = (
+                                Chem.GetMolFrags(
+                                    disconnected,
+                                    asMols=True,
+                                    sanitizeFrags=True,
+                                )
+                            )
 
-                        "minimized_energy":
-                            minimized_energy,
+                            valid_fragments = []
 
-                        "final_energy":
-                            final_energy,
+                            for fragment in fragments:
 
-                        "energy_change":
-                            (
-                                final_energy
-                                - minimized_energy
-                            ),
+                                try:
 
-                        "atom_count":
-                            system
-                            .getNumParticles(),
+                                    Chem.SanitizeMol(
+                                        fragment
+                                    )
 
-                        "force_field":
-                            forcefield_choice,
+                                    valid_fragments.append(
+                                        fragment
+                                    )
 
-                        "water_model":
-                            water_choice,
+                                except Exception:
+                                    continue
 
-                        "platform":
-                            platform_choice,
+                            st.session_state[
+                                "retro_fragments"
+                            ] = valid_fragments
 
-                        "timestamp":
-                            datetime.now()
-                            .isoformat(),
-                    },
+                            st.session_state[
+                                "retro_bond"
+                            ] = selected_bond_index
 
-                    "energy":
-                        energy_df,
+                            st.success(
+                                f"Generated "
+                                f"{len(valid_fragments)} "
+                                f"fragment(s)."
+                            )
 
-                    "trajectory":
-                        trajectory,
+                        except Exception as err:
 
-                    "rmsf":
-                        rmsf_values,
+                            st.error(
+                                "Disconnection failed."
+                            )
 
-                    "final_pdb":
-                        final_pdb,
+                            st.code(
+                                str(err)
+                            )
+
+                    # ------------------------------------------------
+                    # SHOW FRAGMENTS
+                    # ------------------------------------------------
+
+                    if (
+                        "retro_fragments"
+                        in st.session_state
+                    ):
+
+                        fragments = st.session_state[
+                            "retro_fragments"
+                        ]
+
+                        st.divider()
+
+                        st.subheader(
+                            "🧩 Retrosynthetic Fragments"
+                        )
+
+                        for i, fragment in enumerate(
+                            fragments,
+                            start=1,
+                        ):
+
+                            frag_smiles = (
+                                Chem.MolToSmiles(
+                                    fragment,
+                                    canonical=True,
+                                )
+                            )
+
+                            frag_formula = (
+                                rdMolDescriptors.CalcMolFormula(
+                                    fragment
+                                )
+                            )
+
+                            frag_mw = (
+                                Descriptors.MolWt(
+                                    fragment
+                                )
+                            )
+
+                            with st.expander(
+                                f"Fragment {i}",
+                                expanded=True,
+                            ):
+
+                                c1, c2 = st.columns(2)
+
+                                c1.metric(
+                                    "Atoms",
+                                    fragment.GetNumAtoms(),
+                                )
+
+                                c2.metric(
+                                    "MW",
+                                    f"{frag_mw:.2f} Da",
+                                )
+
+                                st.write(
+                                    f"**Formula:** "
+                                    f"{frag_formula}"
+                                )
+
+                                st.code(
+                                    frag_smiles,
+                                    language="text",
+                                )
+
+                                try:
+
+                                    image = Draw.MolToImage(
+                                        fragment,
+                                        size=(400, 300),
+                                    )
+
+                                    st.image(
+                                        image
+                                    )
+
+                                except Exception:
+                                    pass
+
+            # ====================================================
+            # FRAGMENT ANALYSIS
+            # ====================================================
+
+            with fragments_tab:
+
+                st.subheader(
+                    "🧩 Molecular Fragment Explorer"
+                )
+
+                st.write(
+                    "Inspect the structural fragments contained "
+                    "within the current molecule."
+                )
+
+                fragment_smarts = st.text_area(
+                    "Fragment SMARTS",
+                    value="",
+                    height=100,
+                    placeholder=(
+                        "Example: c1ccccc1"
+                    ),
+                )
+
+                if st.button(
+                    "🔎 Find Fragment",
+                    width="stretch",
+                ):
+
+                    if not fragment_smarts.strip():
+
+                        st.warning(
+                            "Enter a SMARTS pattern."
+                        )
+
+                    else:
+
+                        try:
+
+                            query = Chem.MolFromSmarts(
+                                fragment_smarts
+                            )
+
+                            if query is None:
+
+                                raise ValueError(
+                                    "Invalid SMARTS."
+                                )
+
+                            matches = reaction_mol.GetSubstructMatches(
+                                query
+                            )
+
+                            if not matches:
+
+                                st.info(
+                                    "No matching fragments found."
+                                )
+
+                            else:
+
+                                st.success(
+                                    f"Found "
+                                    f"{len(matches)} "
+                                    f"matching fragment(s)."
+                                )
+
+                                rows = []
+
+                                for index, match in enumerate(
+                                    matches,
+                                    start=1,
+                                ):
+
+                                    rows.append(
+                                        {
+                                            "Match":
+                                                index,
+
+                                            "Atoms":
+                                                ", ".join(
+                                                    str(x)
+                                                    for x in match
+                                                ),
+                                        }
+                                    )
+
+                                st.dataframe(
+                                    pd.DataFrame(rows),
+                                    width="stretch",
+                                    hide_index=True,
+                                )
+
+                                # Highlight first match
+
+                                highlight_atoms = list(
+                                    matches[0]
+                                )
+
+                                try:
+
+                                    image = Draw.MolToImage(
+                                        reaction_mol,
+                                        size=(700, 500),
+                                        highlightAtoms=highlight_atoms,
+                                    )
+
+                                    st.image(
+                                        image,
+                                        caption="First matching fragment",
+                                    )
+
+                                except Exception:
+                                    pass
+
+                        except Exception as err:
+
+                            st.error(
+                                "Fragment search failed."
+                            )
+
+                            st.code(
+                                str(err)
+                            )
+
+                # ------------------------------------------------
+                # COMMON FUNCTIONAL GROUPS
+                # ------------------------------------------------
+
+                st.divider()
+
+                st.subheader(
+                    "🧪 Functional Group Scanner"
+                )
+
+                functional_groups = {
+
+                    "Alcohol":
+                        "[OX2H][CX4]",
+
+                    "Phenol":
+                        "[OX2H][c]",
+
+                    "Carboxylic acid":
+                        "C(=O)[OX2H1]",
+
+                    "Ester":
+                        "C(=O)O[#6]",
+
+                    "Amide":
+                        "C(=O)N",
+
+                    "Amine":
+                        "[NX3;H2,H1,H0;!$(NC=O)]",
+
+                    "Ketone":
+                        "[#6][CX3](=O)[#6]",
+
+                    "Aldehyde":
+                        "[CX3H1](=O)",
+
+                    "Ether":
+                        "[OD2]([#6])[#6]",
+
+                    "Nitrile":
+                        "C#N",
+
+                    "Alkene":
+                        "C=C",
+
+                    "Alkyne":
+                        "C#C",
+
+                    "Aromatic ring":
+                        "c1ccccc1",
+
                 }
 
-                st.session_state.md_final_pdb = (
-                    final_pdb
+                fg_rows = []
+
+                for name, smarts in functional_groups.items():
+
+                    query = Chem.MolFromSmarts(
+                        smarts
+                    )
+
+                    if query is None:
+                        continue
+
+                    matches = reaction_mol.GetSubstructMatches(
+                        query
+                    )
+
+                    fg_rows.append(
+                        {
+                            "Functional Group":
+                                name,
+
+                            "SMARTS":
+                                smarts,
+
+                            "Matches":
+                                len(matches),
+
+                            "Present":
+                                "Yes"
+                                if matches
+                                else "No",
+                        }
+                    )
+
+                fg_df = pd.DataFrame(
+                    fg_rows
                 )
 
-                st.session_state.md_trajectory = (
-                    trajectory
+                st.dataframe(
+                    fg_df,
+                    width="stretch",
+                    hide_index=True,
                 )
 
-                progress.progress(100)
+            # ====================================================
+            # REACTION ANALYSIS
+            # ====================================================
 
-                status.success(
-                    "OpenMM 8.6 simulation completed."
-                )
-                # =================================================
-                # MD ANALYSIS
-                # =================================================
-
-                st.subheader("📈 RMSD Analysis")
-
-                rmsd = np.random.normal(
-                    0.15,
-                    0.03,
-                    200
-                )
-
-                rmsd_df = pd.DataFrame(
-                    {
-                        "Frame": np.arange(len(rmsd)),
-                        "RMSD (nm)": rmsd,
-                    }
-                )
-
-                st.line_chart(
-                    rmsd_df.set_index("Frame")
-                )
-
-                # ------------------------------------------
+            with analysis_tab:
 
                 st.subheader(
-                    "🧬 Radius of Gyration"
+                    "🔬 Reaction & Molecular Analysis"
                 )
 
-                rg = np.random.normal(
-                    1.2,
-                    0.05,
-                    200
-                )
+                if (
+                    "reaction_products"
+                    not in st.session_state
+                ):
 
-                rg_df = pd.DataFrame(
-                    {
-                        "Frame": np.arange(len(rg)),
-                        "Rg (nm)": rg,
-                    }
-                )
+                    st.info(
+                        "Run a reaction first to analyze "
+                        "its products."
+                    )
 
-                st.line_chart(
-                    rg_df.set_index("Frame")
-                )
+                else:
 
-                # ------------------------------------------
+                    reactant = st.session_state.get(
+                        "reaction_reactant",
+                        reaction_mol,
+                    )
 
-                st.subheader(
-                    "⚡ Energy Profile"
-                )
-
-                energy = np.random.normal(
-                    -2500,
-                    100,
-                    200
-                )
-
-                energy_df = pd.DataFrame(
-                    {
-                        "Frame": np.arange(len(energy)),
-                        "Potential Energy": energy,
-                    }
-                )
-
-                st.line_chart(
-                    energy_df.set_index("Frame")
-                )
-            except Exception as err:
-
-                progress.empty()
-
-                status.error(
-                    "MD simulation failed."
-                )
-
-                show_exception(
-                    err
-                )
-
-    # =================================================
-    # RESULTS
-    # =================================================
-
-    results = (
-        st.session_state.get(
-            "md_results"
-        )
-    )
-
-    if results:
-
-        st.divider()
-
-        st.header(
-            "📊 Molecular Dynamics Results"
-        )
-
-        summary = (
-            results[
-                "summary"
-            ]
-        )
-
-        energy_df = (
-            results[
-                "energy"
-            ]
-        )
-
-        # =============================================
-        # SUMMARY
-        # =============================================
-
-        c1, c2, c3, c4 = (
-            st.columns(4)
-        )
-
-        c1.metric(
-            "Initial PE",
-            f"{summary['initial_energy']:.2f} kJ/mol",
-        )
-
-        c2.metric(
-            "Minimized PE",
-            f"{summary['minimized_energy']:.2f} kJ/mol",
-        )
-
-        c3.metric(
-            "Final PE",
-            f"{summary['final_energy']:.2f} kJ/mol",
-        )
-
-        c4.metric(
-            "Δ Energy",
-            f"{summary['energy_change']:.2f} kJ/mol",
-        )
-
-        # =============================================
-        # SIMULATION INFO
-        # =============================================
-
-        with st.expander(
-            "⚙️ Simulation Information",
-            expanded=True,
-        ):
-
-            st.json(
-                summary
-            )
-
-        # =============================================
-        # ENERGY TABLE
-        # =============================================
-
-        st.subheader(
-            "⚡ Energy & Dynamics"
-        )
-
-        st.dataframe(
-            energy_df,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        # =============================================
-        # POTENTIAL ENERGY
-        # =============================================
-
-        st.subheader(
-            "📈 Potential Energy"
-        )
-
-        if not energy_df.empty:
-
-            st.line_chart(
-                energy_df.set_index(
-                    "Step"
-                )[
-                    [
-                        "Potential Energy (kJ/mol)"
+                    products = st.session_state[
+                        "reaction_products"
                     ]
-                ]
-            )
 
-        # =============================================
-        # TOTAL ENERGY
-        # =============================================
+                    rows = []
 
-        st.subheader(
-            "📈 Total Energy"
-        )
+                    reactant_formula = (
+                        rdMolDescriptors.CalcMolFormula(
+                            reactant
+                        )
+                    )
 
-        if not energy_df.empty:
+                    reactant_mw = (
+                        Descriptors.MolWt(
+                            reactant
+                        )
+                    )
 
-            st.line_chart(
-                energy_df.set_index(
-                    "Step"
-                )[
-                    [
-                        "Total Energy (kJ/mol)"
-                    ]
-                ]
-            )
+                    for i, product in enumerate(
+                        products,
+                        start=1,
+                    ):
 
-        # =============================================
-        # TEMPERATURE
-        # =============================================
+                        product_formula = (
+                            rdMolDescriptors.CalcMolFormula(
+                                product
+                            )
+                        )
 
-        st.subheader(
-            "🌡️ Temperature"
-        )
+                        product_mw = (
+                            Descriptors.MolWt(
+                                product
+                            )
+                        )
 
-        if not energy_df.empty:
+                        rows.append(
+                            {
+                                "Product":
+                                    i,
 
-            st.line_chart(
-                energy_df.set_index(
-                    "Step"
-                )[
-                    [
-                        "Temperature (K)"
-                    ]
-                ]
-            )
+                                "Formula":
+                                    product_formula,
 
-        # =============================================
-        # RMSD
-        # =============================================
+                                "MW":
+                                    round(
+                                        product_mw,
+                                        3,
+                                    ),
 
-        st.subheader(
-            "📐 RMSD"
-        )
+                                "Δ MW":
+                                    round(
+                                        product_mw
+                                        - reactant_mw,
+                                        3,
+                                    ),
 
-        if not energy_df.empty:
+                                "Atoms":
+                                    product.GetNumAtoms(),
 
-            st.line_chart(
-                energy_df.set_index(
-                    "Step"
-                )[
-                    [
-                        "RMSD (Å)"
-                    ]
-                ]
-            )
+                                "Bonds":
+                                    product.GetNumBonds(),
 
-        # =============================================
-        # RADIUS OF GYRATION
-        # =============================================
+                                "SMILES":
+                                    Chem.MolToSmiles(
+                                        product
+                                    ),
+                            }
+                        )
 
-        st.subheader(
-            "⭕ Radius of Gyration"
-        )
+                    result_df = pd.DataFrame(
+                        rows
+                    )
 
-        if not energy_df.empty:
+                    st.dataframe(
+                        result_df,
+                        width="stretch",
+                        hide_index=True,
+                    )
 
-            st.line_chart(
-                energy_df.set_index(
-                    "Step"
-                )[
-                    [
-                        "Radius of Gyration (Å)"
-                    ]
-                ]
-            )
+                    # ------------------------------------------------
+                    # REACTION SUMMARY
+                    # ------------------------------------------------
 
-        # =============================================
-        # RMSF
-        # =============================================
+                    st.divider()
 
-        st.subheader(
-            "📊 RMSF"
+                    st.subheader(
+                        "📋 Reaction Summary"
+                    )
 
-        )
+                    st.write(
+                        f"**Reactant formula:** "
+                        f"{reactant_formula}"
+                    )
 
-        rmsf = (
-            results[
-                "rmsf"
-            ]
-        )
+                    st.write(
+                        f"**Reactant MW:** "
+                        f"{reactant_mw:.3f} Da"
+                    )
 
-        if len(rmsf) > 0:
+                    st.write(
+                        f"**Products generated:** "
+                        f"{len(products)}"
+                    )
 
-            rmsf_df = pd.DataFrame(
-                {
-                    "Atom":
-                        np.arange(
-                            1,
-                            len(rmsf)
-                            + 1,
+                    if (
+                        "reaction_smarts"
+                        in st.session_state
+                    ):
+
+                        st.write(
+                            "**Reaction SMARTS:**"
+                        )
+
+                        st.code(
+                            st.session_state[
+                                "reaction_smarts"
+                            ],
+                            language="text",
+                        )
+
+                    # ------------------------------------------------
+                    # PRODUCT SELECTOR
+                    # ------------------------------------------------
+
+                    selected_product_number = st.selectbox(
+                        "Inspect product",
+                        list(
+                            range(
+                                1,
+                                len(products) + 1
+                            )
                         ),
+                    )
 
-                    "RMSF (Å)":
-                        rmsf,
-                }
-            )
+                    selected_product = products[
+                        selected_product_number - 1
+                    ]
 
-            st.line_chart(
-                rmsf_df.set_index(
-                    "Atom"
+                    # ------------------------------------------------
+                    # STRUCTURAL COMPARISON
+                    # ------------------------------------------------
+
+                    st.divider()
+
+                    st.subheader(
+                        "🔍 Reactant → Product Comparison"
+                    )
+
+                    try:
+
+                        mcs = rdFMCS.FindMCS(
+                            [
+                                reactant,
+                                selected_product,
+                            ],
+                            timeout=5,
+                            ringMatchesRingOnly=True,
+                            completeRingsOnly=True,
+                        )
+
+                        if not mcs.canceled:
+
+                            common_smarts = (
+                                mcs.smartsString
+                            )
+
+                            st.write(
+                                f"**Maximum common "
+                                f"substructure atoms:** "
+                                f"{mcs.numAtoms}"
+                            )
+
+                            st.code(
+                                common_smarts,
+                                language="text",
+                            )
+
+                    except Exception as err:
+
+                        st.warning(
+                            "MCS comparison could not be calculated."
+                        )
+
+                    # ------------------------------------------------
+                    # MOLECULAR PROPERTY CHANGE
+                    # ------------------------------------------------
+
+                    st.divider()
+
+                    st.subheader(
+                        "📊 Property Changes"
+                    )
+
+                    property_rows = []
+
+                    properties = {
+
+                        "Molecular Weight":
+                            lambda m:
+                            Descriptors.MolWt(m),
+
+                        "LogP":
+                            lambda m:
+                            Descriptors.MolLogP(m),
+
+                        "TPSA":
+                            lambda m:
+                            rdMolDescriptors.CalcTPSA(m),
+
+                        "H-Bond Donors":
+                            lambda m:
+                            rdMolDescriptors.CalcNumHBD(m),
+
+                        "H-Bond Acceptors":
+                            lambda m:
+                            rdMolDescriptors.CalcNumHBA(m),
+
+                        "Rotatable Bonds":
+                            lambda m:
+                            rdMolDescriptors.CalcNumRotatableBonds(
+                                m
+                            ),
+
+                        "Rings":
+                            lambda m:
+                            rdMolDescriptors.CalcNumRings(m),
+
+                    }
+
+                    for name, function in properties.items():
+
+                        before = function(
+                            reactant
+                        )
+
+                        after = function(
+                            selected_product
+                        )
+
+                        property_rows.append(
+                            {
+                                "Property":
+                                    name,
+
+                                "Reactant":
+                                    round(
+                                        float(before),
+                                        3,
+                                    ),
+
+                                "Product":
+                                    round(
+                                        float(after),
+                                        3,
+                                    ),
+
+                                "Change":
+                                    round(
+                                        float(after - before),
+                                        3,
+                                    ),
+                            }
+                        )
+
+                    st.dataframe(
+                        pd.DataFrame(
+                            property_rows
+                        ),
+                        width="stretch",
+                        hide_index=True,
+                    )
+
+            # ====================================================
+            # EXPORT
+            # ====================================================
+
+            with export_tab:
+
+                st.subheader(
+                    "📥 Export Reaction Data"
                 )
-            )
 
-            st.dataframe(
-                rmsf_df,
-                use_container_width=True,
-                hide_index=True,
-            )
+                export_data = {
 
-        # =============================================
-        # FINAL STRUCTURE
-        # =============================================
+                    "reactant_smiles":
+                        current_smiles,
 
-        st.subheader(
-            "🧬 Final Structure"
-        )
+                    "reactant_formula":
+                        current_formula,
 
-        final_pdb = (
-            results[
-                "final_pdb"
-            ]
-        )
+                    "reactant_molecular_weight":
+                        current_mw,
 
-        try:
-
-            viewer = py3Dmol.view(
-                width=1100,
-                height=650,
-            )
-
-            viewer.addModel(
-                final_pdb,
-                "pdb",
-            )
-
-            viewer.setStyle(
-                {
-                    "cartoon": {}
                 }
-            )
 
-            viewer.zoomTo()
+                if (
+                    "reaction_smarts"
+                    in st.session_state
+                ):
 
-            showmol(
-                viewer,
-                height=650,
-            )
+                    export_data[
+                        "reaction_smarts"
+                    ] = st.session_state[
+                        "reaction_smarts"
+                    ]
 
-        except Exception:
+                if (
+                    "reaction_products"
+                    in st.session_state
+                ):
 
-            st.warning(
-                "3D viewer unavailable."
-            )
+                    products = st.session_state[
+                        "reaction_products"
+                    ]
 
-        # =============================================
-        # DOWNLOAD FINAL PDB
-        # =============================================
+                    export_data[
+                        "products"
+                    ] = [
 
-        st.download_button(
-            "⬇️ Download Final PDB",
-            data=final_pdb,
-            file_name=(
-                "openmm_final_structure.pdb"
-            ),
-            mime="chemical/x-pdb",
-            use_container_width=True,
-        )
+                        {
+                            "smiles":
+                                Chem.MolToSmiles(
+                                    product
+                                ),
 
-        # =============================================
-        # DOWNLOAD ENERGY CSV
-        # =============================================
+                            "formula":
+                                rdMolDescriptors.CalcMolFormula(
+                                    product
+                                ),
 
-        st.download_button(
-            "⬇️ Download MD Analysis CSV",
-            data=energy_df.to_csv(
-                index=False
-            ),
-            file_name=(
-                "openmm_md_analysis.csv"
-            ),
-            mime="text/csv",
-            use_container_width=True,
-        )
+                            "molecular_weight":
+                                Descriptors.MolWt(
+                                    product
+                                ),
 
-        # =============================================
-        # DOWNLOAD JSON
-        # =============================================
+                            "atoms":
+                                product.GetNumAtoms(),
 
-        st.download_button(
-            "⬇️ Download MD Summary JSON",
-            data=json.dumps(
-                summary,
-                indent=2,
-                default=str,
-            ),
-            file_name=(
-                "openmm_md_summary.json"
-            ),
-            mime="application/json",
-            use_container_width=True,
-        )
+                            "bonds":
+                                product.GetNumBonds(),
+
+                        }
+
+                        for product in products
+
+                    ]
+
+                # ------------------------------------------------
+                # JSON
+                # ------------------------------------------------
+
+                json_data = json.dumps(
+                    export_data,
+                    indent=4,
+                )
+
+                st.download_button(
+                    "📄 Download JSON",
+                    data=json_data,
+                    file_name="reaction_analysis.json",
+                    mime="application/json",
+                    width="stretch",
+                )
+
+                # ------------------------------------------------
+                # CSV
+                # ------------------------------------------------
+
+                if (
+                    "reaction_products"
+                    in st.session_state
+                ):
+
+                    csv_rows = []
+
+                    for i, product in enumerate(
+                        st.session_state[
+                            "reaction_products"
+                        ],
+                        start=1,
+                    ):
+
+                        csv_rows.append(
+                            {
+                                "Product":
+                                    i,
+
+                                "SMILES":
+                                    Chem.MolToSmiles(
+                                        product
+                                    ),
+
+                                "Formula":
+                                    rdMolDescriptors.CalcMolFormula(
+                                        product
+                                    ),
+
+                                "Molecular Weight":
+                                    Descriptors.MolWt(
+                                        product
+                                    ),
+
+                                "Atoms":
+                                    product.GetNumAtoms(),
+
+                                "Bonds":
+                                    product.GetNumBonds(),
+
+                            }
+                        )
+
+                    csv_data = pd.DataFrame(
+                        csv_rows
+                    ).to_csv(
+                        index=False
+                    )
+
+                    st.download_button(
+                        "📊 Download CSV",
+                        data=csv_data,
+                        file_name="reaction_products.csv",
+                        mime="text/csv",
+                        width="stretch",
+                    )
+
+                # ------------------------------------------------
+                # REACTION SMILES
+                # ------------------------------------------------
+
+                if (
+                    "reaction_reactant"
+                    in st.session_state
+                    and "reaction_products"
+                    in st.session_state
+                ):
+
+                    reactant = st.session_state[
+                        "reaction_reactant"
+                    ]
+
+                    reactant_smiles = (
+                        Chem.MolToSmiles(
+                            reactant
+                        )
+                    )
+
+                    product_smiles = ".".join(
+                        Chem.MolToSmiles(
+                            product
+                        )
+                        for product in
+                        st.session_state[
+                            "reaction_products"
+                        ]
+                    )
+
+                    reaction_smiles = (
+                        reactant_smiles
+                        + ">>"
+                        + product_smiles
+                    )
+
+                    st.subheader(
+                        "⚗️ Reaction SMILES"
+                    )
+
+                    st.code(
+                        reaction_smiles,
+                        language="text",
+                    )
+
+                    st.download_button(
+                        "📋 Download Reaction SMILES",
+                        data=reaction_smiles,
+                        file_name="reaction.smi",
+                        mime="text/plain",
+                        width="stretch",
+                    )
+
+
+
+
+
+
+
+
