@@ -1,0 +1,13 @@
+deepchem==2.5.0
+meeko==0.7.1
+numpy==2.5.2
+openmm==8.6.0
+pandas==3.0.5
+py3dmol==2.5.5
+pyscf==2.14.0
+rdkit==2026.3.5
+Requests==2.34.2
+stmol==0.0.9
+streamlit==1.61.1
+streamlit_ketcher==0.0.1
+vina==1.2.7
