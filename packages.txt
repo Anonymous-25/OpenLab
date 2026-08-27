@@ -1,3 +1,0 @@
-libboost-all-dev
-build-essential
-swig
